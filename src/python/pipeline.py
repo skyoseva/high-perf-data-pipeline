@@ -40,14 +40,12 @@ class AnalyticalPipeline:
         if len(packets) != len(results):
             raise ValueError("Packets and results must have the same length.")
 
-        # 1. Extract columnar vectors directly without creating row-level dicts
         timestamps = [p.timestamp for p in packets]
         asset_ids = [p.asset_id for p in packets]
         values = [p.value for p in packets]
         moving_averages = [r.moving_average for r in results]
         is_anomalies = [r.is_anomaly for r in results]
 
-        # 2. Extract time dimensions directly via vector comprehensions
         dts = [datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc) for ts in timestamps]
         years = [dt.year for dt in dts]
         months = [dt.month for dt in dts]
@@ -56,7 +54,6 @@ class AnalyticalPipeline:
         minutes = [dt.minute for dt in dts]
         days_of_week = [dt.strftime("%A") for dt in dts]
 
-        # 3. Construct PyArrow Tables directly from column arrays
         time_table = pa.Table.from_arrays(
             [timestamps, years, months, days, hours, minutes, days_of_week],
             names=["timestamp", "year", "month", "day", "hour", "minute", "day_of_week"]

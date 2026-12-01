@@ -12,6 +12,11 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"
 
 import fast_processor
 from api.main import app, DB_PATH
+import logging
+from logging_config import setup_logging
+
+producer_logger = logging.getLogger("stream.producer")
+writer_logger = logging.getLogger("stream.writer")
 
 def start_fastapi():
     """Runs the FastAPI server in a background thread within the same process."""
@@ -33,15 +38,28 @@ async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:
         if not raw_buffer:
             return
         packets = [fast_processor.DataPacket(ts, asset_id, price) for ts, price in raw_buffer]
+        t0 = time.perf_counter()
         results = processor.process_stream(packets)
+        cpp_process_ms = round((time.perf_counter() - t0) * 1000, 2)
         await queue.put((packets, results))
+        producer_logger.debug(
+            "Flushed batch to queue",
+            extra={
+                "symbol": symbol,
+                "asset_id": asset_id,
+                "batch_size": len(packets),
+                "cpp_process_ms": cpp_process_ms,
+                "queue_depth": queue.qsize(),
+            },
+        )
         raw_buffer.clear()
         last_flush_time = time.time()
             
     while True:
         reconnect_delay = 2  # Reset delay on successful connection
         try:
-            print(f"Connecting to Binance WebSocket stream for {symbol}...")
+            producer_logger.info("Connecting to Binance WebSocket stream",
+                         extra={"symbol": symbol, "asset_id": asset_id})
             async with websockets.connect(BINANCE_WS_URL) as websocket:
                 while True:
                     try:
@@ -71,38 +89,52 @@ async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:
                             await flush_buffer()
                         continue  # Continue to the next iteration to check for new messages or flush 
         except websockets.exceptions.ConnectionClosed:
-            print("The connection with the WebSocket was closed. Attempting to reconnect...")
+            producer_logger.warning("The connection with the WebSocket was closed. Attempting to reconnect...",
+                           extra={"symbol": symbol, "asset_id": asset_id})
             await asyncio.sleep(reconnect_delay)
             reconnect_delay = min(reconnect_delay * 2, max_delay)  # Exponential backoff
         except Exception as e:
-            print(f"An error occurred: {e}")
+            producer_logger.exception("An error occurred while processing the WebSocket stream",
+                         extra={"symbol": symbol, "asset_id": asset_id})
             break
 
 async def pipeline_writer(queue: asyncio.Queue, db_path: str):
+
     pipeline = AnalyticalPipeline(db_path)
-    pipeline.register_asset(1, "AAPL", "stock")
-    pipeline.register_asset(2, "ETHUSDT", "CRYPTO")
-    pipeline.register_asset(3, "BTCUSDT", "CRYPTO")
+    pipeline.register_asset(1, "ETHUSDT", "CRYPTO")
+    pipeline.register_asset(2, "BTCUSDT", "CRYPTO")
 
     try:
         while True:
             try:
                 packets, results = await queue.get()
                 pipeline.process_and_store(packets, results)
-                #print(f"💾 [DuckDB] Successfully committed batch of {len(packets)} rows.")
+                writer_logger.info(
+                    "Committed batch to DuckDB",
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()},
+                )
             except Exception as db_err:
-                print(f"🚨 [DuckDB ERROR] Failed to write batch: {db_err}")
-            #queue.task_done()
+                writer_logger.exception(
+                    "Failed to commit batch to DuckDB",
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()},
+            )
+            finally:
+                queue.task_done()
     except asyncio.CancelledError:
-        print("Pipeline writer shutting down. Draining remaining queue items...")
+        writer_logger.info("Pipeline writer task cancelled. Draining remaining queue items...")
         while not queue.empty():
             try:
                 packets, results = queue.get_nowait()
                 pipeline.process_and_store(packets, results)
-                #queue.task_done()
+                writer_logger.info(
+                    "Committed batch to DuckDB during shutdown drain",
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()})
             except Exception as e:
-                print(f"🚨 [DuckDB ERROR] during shutdown drain: {e}")
-        print("Pipeline writer task cancelled. Closing the database connection.")
+                writer_logger.exception("Datacase error during shutdown drain",
+                                 extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()})
+            finally:
+                queue.task_done()
+        writer_logger.info("Pipeline writer task cancelled. Closing the database connection.")
         pipeline.close()
         raise
 
@@ -112,14 +144,13 @@ async def main():
 
     api_thread = threading.Thread(target=start_fastapi, daemon=True)
     api_thread.start()
-    print("🚀 FastAPI server started at http://127.0.0.1:8000 (Docs: /docs)")
+    writer_logger.info("🚀 FastAPI server started at http://127.0.0.1:8000 (Docs: /docs)")
 
     writer_task = asyncio.create_task(pipeline_writer(queue, db_path))
 
     try:
         await asyncio.gather(
-            run_stream("AAPL", 1, queue),
-            run_stream("BTCUSDT", 3, queue),
+            run_stream("BTCUSDT", 1, queue),
             run_stream("ETHUSDT", 2, queue)
         )
     finally:
@@ -127,7 +158,8 @@ async def main():
         await asyncio.gather(writer_task, return_exceptions=True)
 
 if __name__ == "__main__":
+    setup_logging()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("Stream processing interrupted by user.")
+        writer_logger.info("Shutting down gracefully...")
