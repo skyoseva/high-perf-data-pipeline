@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 import duckdb
 import os
 
@@ -22,10 +22,23 @@ def get_db():
         conn.close()
 
 @app.get("/api/v1/health")
-def health_check(conn = Depends(get_db)):
-    """Simple health check endpoint confirming database connectivity."""
-    result = conn.execute("SELECT COUNT(*) FROM fact_stream_metrics").fetchone()
-    return {"status": "healthy", "total_records_stored": result[0]}
+def health_check(request: Request, conn=Depends(get_db)):
+    try:
+        result = conn.execute("SELECT COUNT(*) FROM fact_stream_metrics").fetchone()
+        payload = {
+            "status": "healthy",
+            "total_records_stored": result[0],
+        }
+        telemetry = getattr(request.app.state, "telemetry", None)
+        if telemetry is not None:
+            payload["telemetry"] = telemetry.snapshot()
+        return payload
+    except Exception as e:
+        return {
+            "status": "initializing",
+            "detail": "Tables might not be created yet.",
+            "error": str(e),
+        }
 
 @app.get("/api/v1/metrics/latest")
 def get_latest_metrics(limit: int = Query(50, ge=1, le=500), conn = Depends(get_db)):

@@ -8,12 +8,15 @@ from pipeline import AnalyticalPipeline
 import os
 import sys
 
+from tests.test_pipeline import pipeline
+
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
 import fast_processor
 from api.main import app, DB_PATH
 import logging
 from logging_config import setup_logging
+from telemetry import PipelineTelemetry
 
 producer_logger = logging.getLogger("stream.producer")
 writer_logger = logging.getLogger("stream.writer")
@@ -22,7 +25,7 @@ def start_fastapi():
     """Runs the FastAPI server in a background thread within the same process."""
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
 
-async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:int = 50, flush_interval:float = 1.0):
+async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:int = 50, flush_interval:float = 1.0, telemetry: PipelineTelemetry = None):
 
     BINANCE_WS_URL = f"wss://stream.binance.com:9443/ws/{symbol.lower()}@trade"
     processor = fast_processor.WindowStreamProcessor(window_size=20, threshold_multiplier=2.5)
@@ -41,6 +44,7 @@ async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:
         t0 = time.perf_counter()
         results = processor.process_stream(packets)
         cpp_process_ms = round((time.perf_counter() - t0) * 1000, 2)
+        telemetry.record_cpp_batch(len(packets), cpp_process_ms)
         await queue.put((packets, results))
         producer_logger.debug(
             "Flushed batch to queue",
@@ -98,26 +102,33 @@ async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:
                          extra={"symbol": symbol, "asset_id": asset_id})
             break
 
-async def pipeline_writer(queue: asyncio.Queue, db_path: str):
+async def pipeline_writer(queue: asyncio.Queue, db_path: str, telemetry: PipelineTelemetry):
 
     pipeline = AnalyticalPipeline(db_path)
-    pipeline.register_asset(1, "ETHUSDT", "CRYPTO")
-    pipeline.register_asset(2, "BTCUSDT", "CRYPTO")
+    pipeline.register_asset(1, "BTCUSDT", "CRYPTO")
+    pipeline.register_asset(2, "ETHUSDT", "CRYPTO")
+    pipeline.register_asset(3, "SOLUSDT", "CRYPTO")
+    pipeline.register_asset(4, "BNBUSDT", "CRYPTO")
+    pipeline.register_asset(5, "XRPUSDT", "CRYPTO")
 
     try:
         while True:
             try:
                 packets, results = await queue.get()
+                t0 = time.perf_counter()
                 pipeline.process_and_store(packets, results)
+                db_commit_ms = round((time.perf_counter() - t0) * 1000, 3)
+                telemetry.record_db_commit(db_commit_ms)
                 writer_logger.info(
                     "Committed batch to DuckDB",
-                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()},
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms},
                 )
             except Exception as db_err:
+                telemetry.record_db_error()
                 writer_logger.exception(
                     "Failed to commit batch to DuckDB",
-                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()},
-            )
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms},
+                )
             finally:
                 queue.task_done()
     except asyncio.CancelledError:
@@ -128,10 +139,12 @@ async def pipeline_writer(queue: asyncio.Queue, db_path: str):
                 pipeline.process_and_store(packets, results)
                 writer_logger.info(
                     "Committed batch to DuckDB during shutdown drain",
-                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()})
+                    extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms}
+                )
             except Exception as e:
+                telemetry.record_db_error()
                 writer_logger.exception("Datacase error during shutdown drain",
-                                 extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize()})
+                                 extra={"batch_size": len(packets) if "packets" in locals() else 0, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms})
             finally:
                 queue.task_done()
         writer_logger.info("Pipeline writer task cancelled. Closing the database connection.")
@@ -141,17 +154,25 @@ async def pipeline_writer(queue: asyncio.Queue, db_path: str):
 async def main():
     db_path = "stream_analytics.duckdb"
     queue = asyncio.Queue()
+    telemetry = PipelineTelemetry()
+    app.state.telemetry = telemetry  # Attach telemetry to FastAPI app state for access in endpoints
 
     api_thread = threading.Thread(target=start_fastapi, daemon=True)
     api_thread.start()
     writer_logger.info("🚀 FastAPI server started at http://127.0.0.1:8000 (Docs: /docs)")
 
-    writer_task = asyncio.create_task(pipeline_writer(queue, db_path))
+    writer_task = asyncio.create_task(pipeline_writer(queue, db_path, telemetry))
+
+    batch_size = 250
+    flush_interval = 1.0 
 
     try:
         await asyncio.gather(
-            run_stream("BTCUSDT", 1, queue),
-            run_stream("ETHUSDT", 2, queue)
+            run_stream("BTCUSDT", 1, queue, batch_size=batch_size, flush_interval=flush_interval, telemetry=telemetry),
+            run_stream("ETHUSDT", 2, queue, batch_size=batch_size, flush_interval=flush_interval, telemetry=telemetry),
+            run_stream("SOLUSDT", 3, queue, batch_size=batch_size, flush_interval=flush_interval, telemetry=telemetry),
+            run_stream("BNBUSDT", 4, queue, batch_size=batch_size, flush_interval=flush_interval, telemetry=telemetry),
+            run_stream("XRPUSDT", 5, queue, batch_size=batch_size, flush_interval=flush_interval, telemetry=telemetry),
         )
     finally:
         writer_task.cancel()

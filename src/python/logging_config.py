@@ -59,7 +59,7 @@ class JsonFormatter(logging.Formatter):
 def setup_logging(
     log_dir: str = "logs",
     log_file: str = "pipeline.jsonl",
-    level: int = logging.INFO,
+    level: int = logging.DEBUG,
 ) -> None:
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, log_file)

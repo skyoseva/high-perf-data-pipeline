@@ -2,12 +2,12 @@
 
 std::vector<AnalysisResult> StreamProcessor::process_stream(const std::vector<DataPacket>& packets)
 {
-    std::vector<AnalysisResult> result;
-    result.reserve(packets.size());
+    result_.clear();
+    result_.reserve(packets.size());
 
     for(const auto& packet: packets)
-        result.push_back(process_point(packet.timestamp, packet.value));
-    return result;
+        result_.emplace_back(process_point(packet.timestamp, packet.value));
+    return result_;
 }
 
 WindowStreamProcessor::WindowStreamProcessor(size_t window_size, double threshold_multiplier, double min_percentage_floor)
@@ -54,6 +54,7 @@ void WindowStreamProcessor::reset()
 {
     window_values_.clear();
     running_sum_ = 0;
+    result_.clear();
 }
 
 EwmaStreamProcessor::EwmaStreamProcessor(double alpha, double threshold_multiplier,double min_percentage_floor)
@@ -90,5 +91,6 @@ void EwmaStreamProcessor::reset() {
     current_ema_ = 0.0;
     current_deviation_ = 0.0;
     initialized_ = false;
+    result_.clear();
 }
 

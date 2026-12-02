@@ -22,6 +22,8 @@ struct AnalysisResult
 
 class StreamProcessor
 {
+protected:
+    std::vector<AnalysisResult> result_;
 public:
     virtual ~StreamProcessor() = default;
     virtual AnalysisResult process_point(uint64_t timestamp, double value) = 0;
