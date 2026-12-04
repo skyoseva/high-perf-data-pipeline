@@ -9,8 +9,8 @@ def pipeline():
     pipe.close()
 
 @pytest.mark.parametrize("processortype", [
-    fast_processor.WindowStreamProcessor,
-    fast_processor.EwmaStreamProcessor
+    fast_processor.WindowStreamProcessor(),
+    fast_processor.EwmaStreamProcessor()
 ])
 
 def test_process_and_store(pipeline, processortype):
@@ -21,8 +21,7 @@ def test_process_and_store(pipeline, processortype):
     packets.append(fast_processor.DataPacket(1761058800 + 100, 1, 3))
     packets.append(fast_processor.DataPacket(1761058800 + 11, 1, 5))
 
-    processor = processortype()
-    results = processor.process_stream(packets)
+    results = processortype.process_stream(packets)
 
     pipeline.process_and_store(packets, results)
 
@@ -105,3 +104,30 @@ def test_multi_asset_batch_storage(pipeline):
     
     # Should find both tickers in the stored metrics
     assert len(tickers) == 2
+
+
+def test_window_processor_reset_and_reuse():
+    proc = fast_processor.WindowStreamProcessor(window_size=5, threshold_multiplier=2.5)
+
+    first_packets = [
+        fast_processor.DataPacket(1761058800 + i, 1, 100.0 + i) for i in range(6)
+    ]
+    first_results = proc.process_stream(first_packets)
+    assert len(first_results) == 6
+
+    proc.reset()
+
+    second_packets = [
+        fast_processor.DataPacket(1761059000 + i, 1, 200.0) for i in range(6)
+    ]
+    second_results = proc.process_stream(second_packets)
+    assert len(second_results) == 6
+    assert second_results[-1].moving_average == pytest.approx(200.0)
+    assert second_results[-1].is_anomaly is False
+
+def test_window_processor_invalid_args():
+    with pytest.raises(ValueError):
+        fast_processor.WindowStreamProcessor(window_size=0)
+
+    with pytest.raises(ValueError):
+        fast_processor.WindowStreamProcessor(window_size=10, recalc_interval=0)

@@ -28,7 +28,7 @@ def start_fastapi():
 async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:int = 50, flush_interval:float = 1.0, telemetry: PipelineTelemetry = None):
 
     BINANCE_WS_URL = f"wss://stream.binance.com:9443/ws/{symbol.lower()}@trade"
-    processor = fast_processor.WindowStreamProcessor(window_size=20, threshold_multiplier=2.5)
+    processor = fast_processor.WindowStreamProcessor(window_size=500, threshold_multiplier=2.5)
     
     reconnect_delay = 2  # seconds
     max_delay = 60  # seconds

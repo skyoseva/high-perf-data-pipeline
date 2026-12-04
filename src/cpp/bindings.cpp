@@ -30,10 +30,11 @@ PYBIND11_MODULE(fast_processor, m) {
 
      py::class_<WindowStreamProcessor, StreamProcessor, std::shared_ptr<WindowStreamProcessor>>(m, "WindowStreamProcessor")
           .def(py::init<>())
-          .def(py::init<size_t, double, double>(), 
+          .def(py::init<size_t, double, double, size_t>(), 
              py::arg("window_size") = 50, 
              py::arg("threshold_multiplier") = 2.5, 
-             py::arg("min_percentage_floor") = 0.0002)
+             py::arg("min_percentage_floor") = 0.0002,
+             py::arg("recalc_interval") = 10000)
         .def("process_point", &WindowStreamProcessor::process_point)
         .def("process_stream", &StreamProcessor::process_stream)
         .def("reset", &WindowStreamProcessor::reset);

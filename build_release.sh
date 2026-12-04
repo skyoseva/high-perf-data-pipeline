@@ -1,9 +1,6 @@
 #!/bin/bash
+set -e
 
-echo "Building module in release mode"
-
-rm -rf build
-mkdir build
-cd build
-cmake -DCMAKE_BUILD_TYPE=RELEASE ..
-cmake --build .
+echo "Building module in Release mode..."
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release --config Release -j --verbose

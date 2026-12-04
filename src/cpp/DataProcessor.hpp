@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
-#include <deque>
+
 
 using namespace std;
 
@@ -36,11 +36,17 @@ class WindowStreamProcessor: public StreamProcessor
 private:
     size_t window_size_;
     double threshold_multiplier_;
-    deque<double> window_values_;
+    std::vector<double> window_values_;
     double running_sum_;
+    double running_sq_sum_;
+    size_t updates_since_recalc_;
+    size_t count_;
     double min_percentage_floor_;
+    size_t recalc_interval_;
+    size_t head_;
 public:
-    WindowStreamProcessor(size_t window_size = 50, double threshold_multiplier = 2.5, double min_percentage_floor = 0.0002);
+    void recompute_stats(); 
+    WindowStreamProcessor(size_t window_size = 50, double threshold_multiplier = 2.5, double min_percentage_floor = 0.0002, size_t recalc_interval = 10000);
     AnalysisResult process_point(uint64_t timestamp, double value) override;
     void reset() override;
 };
