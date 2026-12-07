@@ -19,7 +19,7 @@ def test_process_and_store(pipeline, processortype):
 
     packets = [fast_processor.DataPacket(1761058800 + i, 1, 1000 + i) for i in range(100)]
     packets.append(fast_processor.DataPacket(1761058800 + 100, 1, 3))
-    packets.append(fast_processor.DataPacket(1761058800 + 11, 1, 5))
+    packets.append(fast_processor.DataPacket(1761058800 + 110, 1, 5))
 
     results = processortype.process_stream(packets)
 
