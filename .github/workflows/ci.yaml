@@ -29,6 +29,14 @@ jobs:
         python -m pip install --upgrade pip
         pip install pytest cmake numpy pandas duckdb pybind11 pyarrow
 
+    - name: Cache CMake FetchContent dependencies (GoogleTest)
+      uses: actions/cache@v4
+      with:
+        path: build/_deps
+        key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-cmake-deps-
+
     - name: Build C++ module and GoogleTest suite
       run: |
         cmake -B build -DCMAKE_BUILD_TYPE=Release
