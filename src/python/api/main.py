@@ -1,6 +1,7 @@
-from fastapi import FastAPI, Depends, HTTPException, Query, Request
+from fastapi import FastAPI, Depends, HTTPException, Query, Request, status
 import duckdb
 import os
+import threading
 
 app = FastAPI(
     title="Stream Analytics API",
@@ -10,16 +11,36 @@ app = FastAPI(
 
 DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../stream_analytics.duckdb"))
 
-def get_db():
-    """Dependency that yields a DuckDB connection."""
-    if not os.path.exists(DB_PATH):
-        raise HTTPException(status_code=503, detail="Database file not found. Is the pipeline running?")
+def get_db(request: Request):
+    db_ready: threading.Event | None = getattr(request.app.state, "db_ready", None)
+    if db_ready is not None and not db_ready.is_set():
+        raise HTTPException(
+            status_code=503,
+            detail="Database is still initializing. Please retry shortly.",
+        )
     
-    conn = duckdb.connect(DB_PATH)
-    try:
-        yield conn
-    finally:
-        conn.close()
+    if not os.path.exists(DB_PATH):
+        raise HTTPException(
+            status_code=503,
+            detail="Database file not found. Is the pipeline running?",
+        )
+
+    db_lock: threading.Lock | None = getattr(request.app.state, "db_lock", None)
+
+    if db_lock is None:
+        conn = duckdb.connect(DB_PATH)
+        try:
+            yield conn
+        finally:
+            conn.close()
+        return
+
+    with db_lock:
+        conn = duckdb.connect(DB_PATH)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
 @app.get("/api/v1/health")
 def health_check(request: Request, conn=Depends(get_db)):
@@ -34,11 +55,14 @@ def health_check(request: Request, conn=Depends(get_db)):
             payload["telemetry"] = telemetry.snapshot()
         return payload
     except Exception as e:
-        return {
-            "status": "initializing",
-            "detail": "Tables might not be created yet.",
-            "error": str(e),
-        }
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "status": "initializing",
+                "message": "Tables might not be created yet.",
+                "error": str(e),
+            },
+        )
 
 @app.get("/api/v1/metrics/latest")
 def get_latest_metrics(limit: int = Query(50, ge=1, le=500), conn = Depends(get_db)):
