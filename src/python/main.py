@@ -122,72 +122,90 @@ def _commit_batch_locked(pipeline: AnalyticalPipeline, db_lock: threading.Lock, 
         pipeline.process_and_store(packets, results)
         return round((time.perf_counter() - t0) * 1000, 3)
     
-async def pipeline_writer(queue: asyncio.Queue, db_path: str, telemetry: PipelineTelemetry, db_lock:threading.Lock, db_ready: threading.Event):
-
-    with db_lock:
-        pipeline = AnalyticalPipeline(db_path)
-        pipeline.register_asset(1, "BTCUSDT", "CRYPTO")
-        pipeline.register_asset(2, "ETHUSDT", "CRYPTO")
-        pipeline.register_asset(3, "SOLUSDT", "CRYPTO")
-        pipeline.register_asset(4, "BNBUSDT", "CRYPTO")
-        pipeline.register_asset(5, "XRPUSDT", "CRYPTO")
-    db_ready.set()
-
+async def pipeline_writer(
+    queue: asyncio.Queue,
+    db_path: str,
+    telemetry: PipelineTelemetry,
+    db_lock: threading.Lock,
+    db_ready: threading.Event,
+    stop_event: asyncio.Event,
+) -> None:
+    pipeline: AnalyticalPipeline | None = None
     try:
-        while True:
-            batch_size_for_log = 0
+        with db_lock:
+            pipeline = AnalyticalPipeline(db_path)
+            pipeline.register_asset(1, "BTCUSDT", "CRYPTO")
+            pipeline.register_asset(2, "ETHUSDT", "CRYPTO")
+            pipeline.register_asset(3, "SOLUSDT", "CRYPTO")
+            pipeline.register_asset(4, "BNBUSDT", "CRYPTO")
+            pipeline.register_asset(5, "XRPUSDT", "CRYPTO")
+        db_ready.set()
+
+        async def _commit_one(packets, results, *, during_drain: bool) -> None:
+            batch_size_for_log = len(packets)
             db_commit_ms = 0.0
             try:
-                packets, results = await queue.get()
-                if telemetry is not None:
-                    telemetry.set_queue_depth(queue.qsize())
-                batch_size_for_log = len(packets)
                 db_commit_ms = await asyncio.to_thread(
                     _commit_batch_locked, pipeline, db_lock, packets, results
                 )
                 if telemetry is not None:
                     telemetry.record_db_commit(db_commit_ms)
-                writer_logger.info(
-                    "Committed batch to DuckDB",
-                    extra={"batch_size": batch_size_for_log, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms},
+                msg = (
+                    "Committed batch to DuckDB during shutdown drain"
+                    if during_drain
+                    else "Committed batch to DuckDB"
                 )
-            except Exception as db_err:
+                writer_logger.info(
+                    msg,
+                    extra={
+                        "batch_size": batch_size_for_log,
+                        "queue_depth": queue.qsize(),
+                        "db_commit_ms": db_commit_ms,
+                    },
+                )
+            except Exception:
                 if telemetry is not None:
                     telemetry.record_db_error()
+                err_msg = (
+                    "Database error during shutdown drain"
+                    if during_drain
+                    else "Failed to commit batch to DuckDB"
+                )
                 writer_logger.exception(
-                    "Failed to commit batch to DuckDB",
-                    extra={"batch_size": batch_size_for_log, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms},
+                    err_msg,
+                    extra={
+                        "batch_size": batch_size_for_log,
+                        "queue_depth": queue.qsize(),
+                        "db_commit_ms": db_commit_ms,
+                    },
                 )
             finally:
                 queue.task_done()
-    finally:
-        writer_logger.info("Pipeline writer task cancelled. Draining remaining queue items...")
-        while not queue.empty():
+
+        while not stop_event.is_set():
             try:
-                batch_size_for_log = 0
-                db_commit_ms = 0.0
-                packets, results = queue.get_nowait()
+                packets, results = await asyncio.wait_for(queue.get(), timeout=0.25)
+            except asyncio.TimeoutError:
+                continue
+
+            if telemetry is not None:
+                telemetry.set_queue_depth(queue.qsize())
+            await _commit_one(packets, results, during_drain=False)
+    finally:
+        if pipeline is not None:
+            writer_logger.info("Draining remaining queue items...")
+            while not queue.empty():
+                try:
+                    packets, results = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+
                 if telemetry is not None:
                     telemetry.set_queue_depth(queue.qsize())
-                batch_size_for_log = len(packets)
-                db_commit_ms = await asyncio.to_thread(
-                    _commit_batch_locked, pipeline, db_lock, packets, results
-                )
-                writer_logger.info(
-                    "Committed batch to DuckDB during shutdown drain",
-                    extra={"batch_size": batch_size_for_log, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms}
-                )
-            except asyncio.QueueEmpty:
-                break
-            except Exception as e:
-                if telemetry is not None:
-                    telemetry.record_db_error()
-                writer_logger.exception("Database error during shutdown drain",
-                                 extra={"batch_size": batch_size_for_log, "queue_depth": queue.qsize(), "db_commit_ms": db_commit_ms})
-            finally:
-                queue.task_done()
-        writer_logger.info("Pipeline writer task cancelled. Closing the database connection.")
-        await asyncio.to_thread(_close_pipeline_locked, pipeline, db_lock)
+                await _commit_one(packets, results, during_drain=True)
+
+            writer_logger.info("Closing the database connection.")
+            await asyncio.to_thread(_close_pipeline_locked, pipeline, db_lock)
 
 def _close_pipeline_locked(pipeline: AnalyticalPipeline, db_lock: threading.Lock) -> None:
     with db_lock:
@@ -199,6 +217,7 @@ async def main():
     telemetry = PipelineTelemetry()
     db_lock = threading.Lock()
     db_ready = threading.Event()
+    stop_event = asyncio.Event()
 
     app.state.telemetry = telemetry  # Attach telemetry to FastAPI app state for access in endpoints
     app.state.db_lock = db_lock  # Attach db_lock to FastAPI app state for access in endpoints
@@ -211,7 +230,7 @@ async def main():
     api_thread.start()
     writer_logger.info("🚀 FastAPI server started at http://127.0.0.1:8000 (Docs: /docs)")
 
-    writer_task = asyncio.create_task(pipeline_writer(queue, db_path, telemetry, db_lock, db_ready))
+    writer_task = asyncio.create_task(pipeline_writer(queue, db_path, telemetry, db_lock, db_ready, stop_event))
 
     stream_tasks = [
         asyncio.create_task(
@@ -228,11 +247,14 @@ async def main():
                 task.cancel()
         await asyncio.gather(*stream_tasks, return_exceptions=True)
 
-        writer_task.cancel()
-        await asyncio.gather(writer_task, return_exceptions=True)
+        stop_event.set()
+        await writer_task
 
         server.should_exit = True
         await asyncio.to_thread(api_thread.join, 5.0)
+
+        if api_thread.is_alive():
+            writer_logger.warning("FastAPI server thread did not exit within 5 seconds. Forcing shutdown.")
 
 if __name__ == "__main__":
     setup_logging()
