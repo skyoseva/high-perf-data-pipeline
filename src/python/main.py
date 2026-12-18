@@ -62,11 +62,11 @@ async def run_stream(symbol:str, asset_id:int, queue: asyncio.Queue, batch_size:
         last_flush_time = time.monotonic()  
             
     while True:
-        reconnect_delay = 2  # Reset delay on successful connection
         try:
             producer_logger.info("Connecting to Binance WebSocket stream",
                          extra={"symbol": symbol, "asset_id": asset_id})
             async with websockets.connect(BINANCE_WS_URL) as websocket:
+                reconnect_delay = 2  # Reset reconnect delay on successful connection
                 while True:
                     try:
                         elapsed_time = time.monotonic() - last_flush_time
@@ -122,18 +122,11 @@ def _commit_batch_locked(pipeline: AnalyticalPipeline, db_lock: threading.Lock, 
         pipeline.process_and_store(packets, results)
         return round((time.perf_counter() - t0) * 1000, 3)
     
-async def pipeline_writer(
-    queue: asyncio.Queue,
-    db_path: str,
-    telemetry: PipelineTelemetry,
-    db_lock: threading.Lock,
-    db_ready: threading.Event,
-    stop_event: asyncio.Event,
-) -> None:
+async def pipeline_writer(queue: asyncio.Queue, telemetry: PipelineTelemetry, db_lock: threading.Lock, db_ready: threading.Event, stop_event: asyncio.Event) -> None:
     pipeline: AnalyticalPipeline | None = None
     try:
         with db_lock:
-            pipeline = AnalyticalPipeline(db_path)
+            pipeline = AnalyticalPipeline(DB_PATH)
             pipeline.register_asset(1, "BTCUSDT", "CRYPTO")
             pipeline.register_asset(2, "ETHUSDT", "CRYPTO")
             pipeline.register_asset(3, "SOLUSDT", "CRYPTO")
@@ -212,7 +205,6 @@ def _close_pipeline_locked(pipeline: AnalyticalPipeline, db_lock: threading.Lock
         pipeline.close()
 
 async def main():
-    db_path = "stream_analytics.duckdb"
     queue = asyncio.Queue()
     telemetry = PipelineTelemetry()
     db_lock = threading.Lock()
@@ -230,7 +222,7 @@ async def main():
     api_thread.start()
     writer_logger.info("🚀 FastAPI server started at http://127.0.0.1:8000 (Docs: /docs)")
 
-    writer_task = asyncio.create_task(pipeline_writer(queue, db_path, telemetry, db_lock, db_ready, stop_event))
+    writer_task = asyncio.create_task(pipeline_writer(queue, telemetry, db_lock, db_ready, stop_event))
 
     stream_tasks = [
         asyncio.create_task(
@@ -255,6 +247,8 @@ async def main():
 
         if api_thread.is_alive():
             writer_logger.warning("FastAPI server thread did not exit within 5 seconds. Forcing shutdown.")
+        else:
+            writer_logger.info("FastAPI server thread exited gracefully.")
 
 if __name__ == "__main__":
     setup_logging()

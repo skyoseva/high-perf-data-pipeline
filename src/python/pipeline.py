@@ -9,7 +9,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"
 import fast_processor
 
 class AnalyticalPipeline:
-    def __init__(self, db_path: str = "data_pipeline.duckdb"):
+    def __init__(self, db_path: str = "stream_analytics.duckdb"):
         self.db_path = db_path
         self.conn = duckdb.connect(self.db_path)
         self._init_schema()

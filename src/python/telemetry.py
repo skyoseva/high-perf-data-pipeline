@@ -51,13 +51,15 @@ class PipelineTelemetry:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record_cpp_batch(self, batch_size: int, duration_ms: float) -> None:
-        if batch_size <= 0:
+        if not isinstance(batch_size, int) or batch_size <= 0:
             return
         with self._lock:
             self._cpp_processing.record(duration_ms)
             self._total_packets_processed += batch_size
 
     def record_db_commit(self, duration_ms: float) -> None:
+        if not isinstance(duration_ms, (int, float)) or duration_ms < 0:
+            return
         with self._lock:
             self._db_commit.record(duration_ms)
 
@@ -66,12 +68,12 @@ class PipelineTelemetry:
             self._failed_batches += 1
 
     def set_queue_depth(self, depth: int) -> None:
-        if depth < 0:
+        if not isinstance(depth, int) or depth < 0:
             return
         with self._lock:
             self._queue_depth = depth
 
-    def snapshot(self, queue_depth: int | None = None) -> dict[str, object]:
+    def snapshot(self) -> dict[str, object]:
         with self._lock:
             data: dict[str, object] = {
                 "total_packets_processed": self._total_packets_processed,
